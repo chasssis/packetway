@@ -1,0 +1,5 @@
+# OceanTraffic backend
+# websockets is required. scapy is only needed for *live* capture;
+# without it (or without root/admin) the server falls back to simulated traffic.
+websockets>=11.0
+scapy>=2.5.0

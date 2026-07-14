@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>packetway — wire study</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><polygon points='8,2 14,13 2,13' fill='none' stroke='%23ffffff' stroke-width='1.6'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div class="grain" aria-hidden="true"></div>
+  <div id="bubbles" aria-hidden="true"></div>
+
+  <div id="hud">
+    <!-- top-left: title + live stats -->
+    <section id="stats" class="panel">
+      <div class="logo">
+        <p class="kicker">№ 001 — [SIGNAL]</p>
+        <h1 class="display">packet<em>way</em></h1>
+        <em id="badge">[connecting…]</em>
+      </div>
+      <div class="tagline">the wire, drawn as a highway</div>
+      <table class="stat-table">
+        <tbody>
+          <tr><td class="k"></td><td class="h">in</td><td class="h">out</td></tr>
+          <tr><td class="k">packets/s</td><td id="pps-in">0</td><td id="pps-out">0</td></tr>
+          <tr><td class="k">traffic/s</td><td id="bw-in">0 B</td><td id="bw-out">0 B</td></tr>
+          <tr><td class="k">on the road</td><td id="load-n">0</td><td id="load-p">0%</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- left: threat monitor -->
+    <section id="threats" class="panel">
+      <div class="ptitle">
+        <span class="kicker">№ 002 — [THREATS]</span>
+        <span id="threat-level" class="level low">NOMINAL</span>
+      </div>
+      <div class="threat-sub">flagged events <b id="threat-count">0</b></div>
+      <ul id="threat-rows"></ul>
+      <div id="threat-empty" class="threat-empty">no suspicious traffic detected</div>
+    </section>
+
+    <!-- top-right: legend -->
+    <section id="legend" class="panel">
+      <div class="ptitle"><span class="kicker">№ 003 — [GARAGE]</span></div>
+      <div id="legend-rows"></div>
+    </section>
+
+    <!-- bottom-left: passing traffic feed -->
+    <section id="feed" class="panel">
+      <div class="ptitle"><span class="kicker">№ 004 — [WIRE]</span></div>
+      <ul id="feed-rows"></ul>
+    </section>
+
+    <!-- bottom-right: speedometer + controls -->
+    <section id="controls">
+      <div id="gauge-wrap" class="panel">
+        <div class="ptitle"><span class="kicker">№ 005 — [THROUGHPUT]</span></div>
+        <canvas id="gauge" width="216" height="132"></canvas>
+        <div id="bw-readout"><b id="bw-val">0.0</b><span>kB/s · throughput</span></div>
+      </div>
+      <div class="ctl-row">
+        <div id="hint">drag · scroll to zoom · click a vehicle</div>
+        <button id="sound-toggle" type="button" title="audio cues on bursts and alerts">[♫ audio: off]</button>
+      </div>
+    </section>
+
+    <!-- threat analysis (on alert click) -->
+    <aside id="analysis" class="panel hidden" aria-live="polite">
+      <p class="kicker">№ 006 — [ANALYSIS]</p>
+      <div class="an-head">
+        <span id="an-title" class="display md">Threat analysis</span>
+        <span id="an-sev" class="level low"></span>
+        <button id="an-close" type="button" aria-label="close">×</button>
+      </div>
+      <div id="an-source" class="an-source kb">analyzing…</div>
+      <div id="an-body"></div>
+    </aside>
+
+    <!-- inspector (on click) -->
+    <aside id="inspector" class="panel hidden" aria-live="polite">
+      <p class="kicker">№ 007 — [PACKET]</p>
+      <div class="insp-head">
+        <span id="insp-title">packet</span>
+        <button id="insp-close" type="button" aria-label="close">×</button>
+      </div>
+      <dl id="insp-body"></dl>
+    </aside>
+  </div>
+
+  <noscript style="position:fixed;inset:0;display:grid;place-items:center;color:#e8e8e8;background:#0a0a0a;font-family:monospace">
+    [packetway needs javascript and webgl]
+  </noscript>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
