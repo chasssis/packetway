@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 
 # (vehicle, relative weight) — roughly what a busy desktop's mix looks like.
 _MIX = [
@@ -27,9 +28,17 @@ def _lan():
     return f"192.168.1.{random.randint(2, 254)}"
 
 
+# The frontend infers direction from address scope, so a "public" host must
+# never land in a private, loopback or link-local block.
+_PRIVATE = re.compile(r"^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)")
+
+
 def _pub():
-    return f"{random.randint(13, 210)}.{random.randint(0, 255)}." \
-           f"{random.randint(0, 255)}.{random.randint(1, 254)}"
+    while True:
+        ip = f"{random.randint(13, 210)}.{random.randint(0, 255)}." \
+             f"{random.randint(0, 255)}.{random.randint(1, 254)}"
+        if not _PRIVATE.match(ip):
+            return ip
 
 
 def _eph():

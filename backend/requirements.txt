@@ -1,5 +1,6 @@
-# OceanTraffic backend
-# websockets is required. scapy is only needed for *live* capture;
-# without it (or without root/admin) the server falls back to simulated traffic.
-websockets>=11.0
+# PacketWay backend
+# websockets is required (>=13: server.py uses the websockets.asyncio server).
+# scapy is only needed for *live* capture and PCAP replay; without it (or
+# without root/admin) the server falls back to simulated traffic.
+websockets>=13.0
 scapy>=2.5.0

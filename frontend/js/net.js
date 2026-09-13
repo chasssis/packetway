@@ -1,22 +1,31 @@
 // WebSocket client for the packet stream, with a built-in fallback generator so
-// opening index.html without the backend still shows a living highway.
+// opening index.html without the backend still shows a living wire.
+import { isPrivate } from "./direction.js";
 
-const WS_PORT = 8765;
+const WS_PORT = 8765; // default; the live value comes from /api/state (PW_WS_PORT)
 
-function wsURL() {
+async function wsURL() {
   const q = new URLSearchParams(location.search).get("ws");
   if (q) return q;
   const host = location.hostname || "localhost";
-  return `ws://${host}:${WS_PORT}`;
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  let port = WS_PORT;
+  // ask the backend which port it bound the socket to, so PW_WS_PORT works
+  // without touching the frontend; skip when opened as a bare file
+  if (location.protocol.startsWith("http")) {
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 1500);
+      const r = await fetch("/api/state", { signal: ctl.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        const d = await r.json();
+        if (d.ws_port) port = d.ws_port;
+      }
+    } catch { /* backend not reachable; fall through to the default */ }
+  }
+  return `${proto}://${host}:${port}`;
 }
-
-const FALLBACK_LEGEND = [
-  ["wedge", "Wedge", "ICMP"], ["convoy", "Van convoy", "TCP bulk"],
-  ["bike", "Motorcycle", "UDP"], ["police", "Interceptor", "SYN / scan"],
-  ["coupe", "Coupe", "HTTP/HTTPS"], ["taxi", "Taxi", "DNS"],
-  ["scooter", "Scooter", "ARP"], ["semi", "18-wheeler", "TCP >1MB"],
-  ["pickup", "Pickup", "Fragmented"], ["towtruck", "Tow truck", "Retransmit"],
-].map(([key, label, proto]) => ({ key, label, proto }));
 
 const MIX = [["coupe", 28], ["convoy", 16], ["bike", 13], ["taxi", 12],
   ["scooter", 8], ["police", 5], ["wedge", 4], ["pickup", 4], ["towtruck", 4], ["semi", 3]];
@@ -26,7 +35,14 @@ const MTOT = MW.reduce((a, b) => a + b, 0);
 
 const ri = (a, b) => Math.floor(a + Math.random() * (b - a + 1));
 const lan = () => `192.168.1.${ri(2, 254)}`;
-const pub = () => `${ri(13, 210)}.${ri(0, 255)}.${ri(0, 255)}.${ri(1, 254)}`;
+// direction is inferred from address scope, so a fake public host must never
+// fall into a private, loopback or link-local block
+function pub() {
+  for (;;) {
+    const ip = `${ri(13, 210)}.${ri(0, 255)}.${ri(0, 255)}.${ri(1, 254)}`;
+    if (!isPrivate(ip)) return ip;
+  }
+}
 
 function pick() {
   let r = Math.random() * MTOT;
@@ -69,8 +85,7 @@ export function connect({ onHello, onPacket, onStatus }) {
 
   function startFallback() {
     if (fallback) return;
-    onHello({ mode: "offline", iface: null, legend: FALLBACK_LEGEND });
-    onStatus("offline");
+    onHello({ mode: "offline", iface: null });
     const tick = () => {
       if (closed || !fallback) return;
       const burst = Math.random() < 0.12 ? ri(2, 4) : 1;
@@ -81,17 +96,24 @@ export function connect({ onHello, onPacket, onStatus }) {
   }
   function stopFallback() { if (fallback) { clearTimeout(fallback); fallback = null; } }
 
-  function open() {
+  function handle(msg) {
+    if (msg.kind === "hello") onHello(msg);
+    else if (msg.kind === "packet") onPacket(msg);
+    else if (msg.kind === "status") onStatus(msg.mode, msg.name);
+  }
+
+  async function open() {
     if (closed) return;
-    try { ws = new WebSocket(wsURL()); }
+    const url = await wsURL(); // re-resolved each attempt: survives a backend restart
+    if (closed) return;
+    try { ws = new WebSocket(url); }
     catch { return scheduleReconnect(); }
 
     ws.onopen = () => { retries = 0; stopFallback(); };
     ws.onmessage = (ev) => {
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-      if (msg.kind === "hello") { onHello(msg); onStatus(msg.mode, msg.pcap_name); }
-      else if (msg.kind === "packet") onPacket(msg);
-      else if (msg.kind === "status") onStatus(msg.mode, msg.name);
+      // the server coalesces a burst into one frame carrying an array
+      if (Array.isArray(msg)) { for (const m of msg) handle(m); } else handle(msg);
     };
     ws.onclose = () => scheduleReconnect();
     ws.onerror = () => { try { ws.close(); } catch {} };
