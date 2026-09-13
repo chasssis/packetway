@@ -1,15 +1,8 @@
-import { VEHICLES } from "./vehicles.js";
+import { laneFor } from "./lanes.js";
+import { isInbound, remoteOf, human } from "./direction.js";
 import { explainLocal } from "./analysis.js";
 
-const PRIV = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
-const isInbound = (p) => PRIV.test(p.dst_ip || "");
-
-function human(b) {
-  if (b == null) return "—";
-  if (b >= 1e6) return (b / 1e6).toFixed(1) + " MB";
-  if (b >= 1e3) return (b / 1e3).toFixed(1) + " KB";
-  return Math.round(b) + " B";
-}
+const IN = "#5b9dff", OUT = "#e6e9ee";
 
 // Safe DOM builders — packet-derived strings go through textContent, never innerHTML.
 function el(tag, cls, text) {
@@ -21,16 +14,17 @@ function el(tag, cls, text) {
 
 export function initHud() {
   const $ = (id) => document.getElementById(id);
-  const badge = $("badge"), legendEl = $("legend-rows"), feedEl = $("feed-rows");
+  const badge = $("badge"), feedEl = $("feed-rows");
   const ppsIn = $("pps-in"), ppsOut = $("pps-out"), bwIn = $("bw-in"), bwOut = $("bw-out");
-  const loadN = $("load-n"), loadP = $("load-p"), bwVal = $("bw-val");
+  const loadN = $("load-n"), loadP = $("load-p");
+  const bwVal = $("bw-val"), bwSplit = $("bw-split");
   const insp = $("inspector"), inspTitle = $("insp-title"), inspBody = $("insp-body");
   const soundBtn = $("sound-toggle");
   const threatRows = $("threat-rows"), threatLevel = $("threat-level"), threatCount = $("threat-count");
   const anEl = $("analysis"), anTitle = $("an-title"), anSev = $("an-sev"),
         anSource = $("an-source"), anBody = $("an-body"), anClose = $("an-close");
 
-  // ---- rolling 1s window of packets, split by direction ----
+  // ---- rolling 1 s window of packets, split by direction ----
   const samples = [];
   function record(p) { samples.push([performance.now(), p.size || 0, isInbound(p)]); }
   function windowStats() {
@@ -38,51 +32,45 @@ export function initHud() {
     while (samples.length && samples[0][0] < cut) samples.shift();
     let pin = 0, pout = 0, bin = 0, bout = 0;
     for (const [, b, inb] of samples) { if (inb) { pin++; bin += b; } else { pout++; bout += b; } }
-    return { pin, pout, bin, bout, kbps: (bin + bout) / 1024 };
+    return { pin, pout, bin, bout };
   }
 
-  // ---- legend ----
-  const rows = {};
-  function setLegend(legend) {
-    legendEl.replaceChildren();
-    for (const item of legend) {
-      const c = VEHICLES[item.key] || { glyph: "?" };
-      const row = el("div", "leg-row idle");
-      const ct = el("span", "ct", "0");
-      row.append(el("span", "dot", c.glyph || "?"), el("span", "nm", item.label),
-                 el("span", "pr", item.proto), ct);
-      legendEl.appendChild(row);
-      rows[item.key] = { el: row, ct, n: 0 };
-    }
-  }
-
-  // ---- recent-packets feed ----
+  // ---- wire feed: the last packets that went past ----
+  // Throttled: during a burst every packet would replace the whole list
+  // several times a second, and each row starts its slide-in animation
+  // faint — the panel read as blank exactly when there was the most to see.
+  // Under load the feed becomes a sample, which is what a human can read.
+  const FEED_MIN_MS = 90;
+  let lastFeedAt = -Infinity;
   function feed(p) {
-    const c = VEHICLES[p.vehicle] || { glyph: "?" };
+    const now = performance.now();
+    if (!p.threat && now - lastFeedAt < FEED_MIN_MS) return;
+    lastFeedAt = now;
+    const inb = isInbound(p);
     const li = document.createElement("li");
     if (p.threat) li.classList.add("flagged");
     li.append(
-      el("span", "fdot", c.glyph || "?"),
-      el("span", "ftype", p.type || p.protocol || "?"),
-      el("span", "fdir", isInbound(p) ? "↓ in" : "↑ out"),
+      // into the spine (this machine) vs. out from it, same as the stage
+      el("span", "fdir " + (inb ? "in" : "out"), inb ? "⇥" : "↦"),
+      el("span", "ftype", p.type || p.protocol || laneFor(p.vehicle).name),
+      el("span", "fhost", remoteOf(p)),
       el("span", "fsize", human(p.size)));
+    li.title = `${inb ? "arriving from" : "leaving for"} ${remoteOf(p)}`;
     feedEl.prepend(li);
-    while (feedEl.children.length > 12) feedEl.lastChild.remove();
-  }
-
-  function onPacket(p) {
-    record(p);
-    const r = rows[p.vehicle];
-    if (r) { r.n++; r.ct.textContent = r.n; r.el.classList.remove("idle"); }
-    feed(p);
+    while (feedEl.children.length > 9) feedEl.lastChild.remove();
   }
 
   // ---- status badge ----
-  function setMode(status) {
-    badge.classList.remove("sim", "off");
-    if (status === "sim") badge.classList.add("sim");
-    if (status === "off") badge.classList.add("off");
-    badge.textContent = { live: "[live]", sim: "[simulated]", off: "[offline]" }[status] || `[${status}]`;
+  // mode -> [label, pill class]; keys are the server's own mode names plus
+  // net.js's "offline" when there's no backend at all
+  const MODES = {
+    live: ["Live", "live"], simulated: ["Simulated", "sim"],
+    offline: ["Offline", "off"], pcap: ["Replaying capture", "pcap"],
+  };
+  function setMode(status, name) {
+    const [label, cls] = MODES[status] || [String(status), ""];
+    badge.className = "pill " + cls;
+    badge.textContent = cls === "pcap" && name ? `Replaying ${name}` : label;
   }
 
   function setLoad(n, max) {
@@ -100,10 +88,10 @@ export function initHud() {
     totalThreats++;
     if (threatCount) threatCount.textContent = totalThreats;
 
-    const li = el("li", `alert ${a.severity}`);
+    const li = el("div", `alert ${a.severity}`);
     li.append(el("span", "sev"), el("span", "atitle", a.title), el("span", "atime", "now"));
     const detail = el("div", "adetail", a.detail);
-    const cue = el("div", "acue", "[analyze] →");
+    const cue = el("div", "acue", "Analyze");
     const wrap = el("div", "alert-wrap");
     wrap.append(li, detail, cue);
     wrap.dataset.ts = a.ts;
@@ -128,7 +116,7 @@ export function initHud() {
     if (!threatLevel) return;
     threatLevel.classList.remove("low", "elevated", "high");
     threatLevel.classList.add(lvl);
-    threatLevel.textContent = { low: "NOMINAL", elevated: "ELEVATED", high: "CRITICAL" }[lvl];
+    threatLevel.textContent = { low: "Nominal", elevated: "Elevated", high: "Critical" }[lvl];
   }
 
   function refreshTimes() {
@@ -144,6 +132,7 @@ export function initHud() {
 
   // ===================== THREAT ANALYSIS PANEL =====================
   let anToken = 0;
+  let aiUnavailable = false;   // backend answered 204: no API key configured
 
   function renderSections(sections) {
     anBody.replaceChildren();
@@ -172,38 +161,50 @@ export function initHud() {
   function openAnalysis(alert) {
     const token = ++anToken;
     anTitle.textContent = alert.title;
-    anSev.className = "level " + (alert.severity === "high" ? "high" : alert.severity === "med" ? "elevated" : "low");
-    anSev.textContent = alert.severity === "high" ? "HIGH" : alert.severity === "med" ? "MEDIUM" : "LOW";
+    anSev.className = "pill " + (alert.severity === "high" ? "high" : alert.severity === "med" ? "elevated" : "low");
+    anSev.textContent = alert.severity === "high" ? "High" : alert.severity === "med" ? "Medium" : "Low";
+
+    anEl.classList.remove("hidden");
+
+    // a write-up we already fetched for this alert: no second API call
+    if (alert.ai) {
+      renderSections(parseAI(alert.ai));
+      anSource.textContent = "Claude AI analysis";
+      anSource.className = "an-source ai";
+      return;
+    }
 
     // built-in expert write-up, instantly
     const local = explainLocal(alert);
     renderSections(local.sections);
-    anSource.textContent = "Expert knowledge base · checking for live AI…";
     anSource.className = "an-source kb";
-    anEl.classList.remove("hidden");
+    if (aiUnavailable) { anSource.textContent = "Expert knowledge base"; return; }
+    anSource.textContent = "Expert knowledge base · checking for live AI…";
 
     // try the backend Claude API; swap in if available and still the active alert
     fetch("/api/explain", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ alert }),
+      body: JSON.stringify({ alert: { severity: alert.severity, kind: alert.kind, title: alert.title, detail: alert.detail, meta: alert.meta } }),
     })
-      .then((r) => (r.status === 200 ? r.json() : null))
+      .then((r) => {
+        if (r.status === 204) aiUnavailable = true;
+        return r.status === 200 ? r.json() : null;
+      })
       .then((d) => {
+        if (d && d.text) alert.ai = d.text;       // cache on the alert itself
         if (token !== anToken) return;            // a newer alert was opened
-        if (d && d.text) {
-          renderSections(parseAI(d.text));
+        if (alert.ai) {
+          renderSections(parseAI(alert.ai));
           anSource.textContent = "Claude AI analysis";
           anSource.className = "an-source ai";
         } else {
           anSource.textContent = "Expert knowledge base";
-          anSource.className = "an-source kb";
         }
       })
       .catch(() => {
         if (token !== anToken) return;
         anSource.textContent = "Expert knowledge base";
-        anSource.className = "an-source kb";
       });
   }
   function hideAnalysis() { anEl.classList.add("hidden"); anToken++; }
@@ -211,12 +212,13 @@ export function initHud() {
 
   // ---- inspector ----
   function showInspector(p) {
-    const v = VEHICLES[p.vehicle];
-    inspTitle.textContent = `${p.type || p.protocol || "packet"} · ${v ? v.label : p.vehicle}`;
+    const lane = laneFor(p.vehicle);
+    const inb = isInbound(p);
+    inspTitle.textContent = `${p.type || p.protocol || "packet"} ${inb ? "from" : "to"} ${remoteOf(p)}`;
     const fields = [
-      ["type", p.type], ["vehicle", v ? v.label : p.vehicle], ["protocol", p.protocol],
+      ["direction", inb ? "arriving" : "leaving"],
+      ["lane", lane.name], ["protocol", p.protocol || "—"], ["type", p.type || "—"],
       ["source", p.src || p.src_ip], ["destination", p.dst || p.dst_ip],
-      ["direction", isInbound(p) ? "inbound" : "outbound"],
       ["size", human(p.size)], ["ttl", p.ttl ?? "—"], ["flags", p.flags || "—"],
       ["latency", (p.latency_ms ?? "—") + " ms"],
       ["fragmented", p.fragmented ? "yes" : "no"], ["lost", p.lost ? "yes" : "no"],
@@ -224,12 +226,12 @@ export function initHud() {
       ["time", p.ts ? new Date(p.ts * 1000).toLocaleTimeString() : "—"],
       ["packet #", p.id ?? "—"],
     ];
-    if (p.threat) fields.splice(2, 0, ["⚠ threat", `${p.threat.toUpperCase()} · ${p.threatReason || "flagged"}`]);
+    if (p.threat) fields.splice(1, 0, ["flagged", `${p.threat === "high" ? "High" : "Medium"}, ${p.threatReason || "suspicious"}`]);
     inspBody.replaceChildren();
     for (const [k, val] of fields) {
       const dt = document.createElement("dt"); dt.textContent = k;
       const dd = document.createElement("dd"); dd.textContent = val;
-      if ((k === "lost" && p.lost) || (k === "fragmented" && p.fragmented) || k === "⚠ threat") dd.className = "warn";
+      if ((k === "lost" && p.lost) || (k === "fragmented" && p.fragmented) || k === "flagged") dd.className = "warn";
       inspBody.append(dt, dd);
     }
     insp.classList.remove("hidden");
@@ -238,53 +240,85 @@ export function initHud() {
   $("insp-close").addEventListener("click", hideInspector);
   window.addEventListener("keydown", (e) => { if (e.key === "Escape") { hideInspector(); hideAnalysis(); } });
 
-  // ---- speedometer: bandwidth as a dash gauge ----
-  const cv = $("gauge"), g = cv.getContext("2d");
-  const W = cv.width, H = cv.height;
-  const cx = W / 2, cy = H - 18, R = Math.min(W / 2 - 10, H - 34);
-  let needle = 0, dynMax = 16, timeAcc = 0;
-  const A0 = Math.PI, A1 = 2 * Math.PI;
-  const ang = (t) => A0 + t * (A1 - A0);
+  // ---- throughput: the last 60 seconds, arriving and leaving ----
+  const cv = $("spark"), g = cv.getContext("2d");
+  const N = 60;
+  const bIn = new Float32Array(N), bOut = new Float32Array(N);   // bytes per second
+  let curSec = Math.floor(performance.now() / 1000);
+  let head = 0;                                   // bucket for the current second
+  let sparkHover = null, timeAcc = 0;
+  let cssW = 0, cssH = 0;
 
-  function renderGauge(dt) {
+  function sizeSpark() {
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    cssW = cv.clientWidth; cssH = cv.clientHeight;
+    cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  new ResizeObserver(sizeSpark).observe(cv);
+  sizeSpark();
+
+  function bucketize() {
+    const sec = Math.floor(performance.now() / 1000);
+    while (curSec < sec) { curSec++; head = (head + 1) % N; bIn[head] = 0; bOut[head] = 0; }
     const s = windowStats();
+    bIn[head] = s.bin; bOut[head] = s.bout;
+    return s;
+  }
+
+  cv.addEventListener("pointermove", (e) => {
+    const r = cv.getBoundingClientRect();
+    sparkHover = Math.round(((e.clientX - r.left) / r.width) * (N - 1));
+  });
+  cv.addEventListener("pointerleave", () => { sparkHover = null; });
+
+  function drawSpark() {
+    const w = cssW, h = cssH, pad = 2;
+    let max = 8000;
+    for (let i = 0; i < N; i++) max = Math.max(max, bIn[i], bOut[i]);
+    const at = (i) => (head + 1 + i) % N;          // oldest first
+    const px = (i) => pad + (i / (N - 1)) * (w - pad * 2);
+    const py = (v) => h - pad - (v / max) * (h - pad * 2 - 6);
+
+    g.clearRect(0, 0, w, h);
+    for (const [buf, color] of [[bOut, OUT], [bIn, IN]]) {
+      g.beginPath();
+      for (let i = 0; i < N; i++) { const x = px(i), y = py(buf[at(i)]); i ? g.lineTo(x, y) : g.moveTo(x, y); }
+      g.strokeStyle = color; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+      g.lineTo(px(N - 1), h - pad); g.lineTo(px(0), h - pad); g.closePath();
+      g.fillStyle = color === IN ? "rgba(91,157,255,0.14)" : "rgba(230,233,238,0.08)";
+      g.fill();
+    }
+    if (sparkHover != null) {
+      const x = px(sparkHover);
+      g.strokeStyle = "rgba(255,255,255,0.35)"; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(x + 0.5, pad); g.lineTo(x + 0.5, h - pad); g.stroke();
+      for (const [buf, color] of [[bIn, IN], [bOut, OUT]]) {
+        g.fillStyle = color;
+        g.beginPath(); g.arc(x, py(buf[at(sparkHover)]), 3.5, 0, 6.2832); g.fill();
+      }
+    }
+  }
+
+  function tick(dt) {
+    const s = bucketize();
     ppsIn.textContent = s.pin; ppsOut.textContent = s.pout;
     bwIn.textContent = human(s.bin); bwOut.textContent = human(s.bout);
-    bwVal.textContent = s.kbps.toFixed(1);
 
-    dynMax = Math.max(s.kbps, dynMax * 0.95, 12);
-    const target = Math.min(1, s.kbps / dynMax);
-    needle += (target - needle) * Math.min(1, dt * 6);
-
-    g.clearRect(0, 0, W, H);
-    g.lineWidth = 1; g.lineCap = "butt";
-    g.strokeStyle = "rgba(232,232,232,0.28)";
-    g.beginPath(); g.arc(cx, cy, R, A0, ang(0.78)); g.stroke();
-    g.strokeStyle = "rgba(240,106,208,0.6)";                 // magenta redline
-    g.beginPath(); g.arc(cx, cy, R, ang(0.78), A1); g.stroke();
-
-    for (let i = 0; i <= 20; i++) {
-      const t = i / 20, major = i % 5 === 0, a = ang(t);
-      const r1 = R - (major ? 10 : 5), r2 = R - 1;
-      g.strokeStyle = t > 0.78 ? "rgba(240,106,208,0.85)" : "rgba(232,232,232,0.5)";
-      g.lineWidth = 1;
-      g.beginPath();
-      g.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
-      g.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
-      g.stroke();
+    if (sparkHover != null) {
+      const i = (head + 1 + sparkHover) % N;
+      const ago = N - 1 - sparkHover;
+      bwVal.textContent = human(bIn[i] + bOut[i]) + "/s";
+      bwSplit.textContent = `${ago ? ago + " s ago" : "now"}: ${human(bIn[i])} arriving, ${human(bOut[i])} leaving`;
+    } else {
+      bwVal.textContent = human(s.bin + s.bout) + "/s";
+      bwSplit.textContent = `${human(s.bin)} arriving, ${human(s.bout)} leaving`;
     }
-
-    const na = ang(needle);
-    g.strokeStyle = "#ffffff"; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(cx, cy);
-    g.lineTo(cx + Math.cos(na) * (R - 14), cy + Math.sin(na) * (R - 14));
-    g.stroke();
-    g.fillStyle = "#0a0a0a"; g.strokeStyle = "#8c8c8c"; g.lineWidth = 1;
-    g.beginPath(); g.arc(cx, cy, 4, 0, Math.PI * 2); g.fill(); g.stroke();
+    drawSpark();
 
     timeAcc += dt;
     if (timeAcc > 0.5) { timeAcc = 0; refreshTimes(); refreshLevel(); }
-    maybeSynthStab(s.kbps);
+    maybeSynthStab((s.bin + s.bout) / 1000);
   }
 
   // ---- synth stab on bursts + alert blip (Web Audio, no assets) ----
@@ -292,7 +326,7 @@ export function initHud() {
   soundBtn.addEventListener("click", () => {
     enabled = !enabled;
     soundBtn.classList.toggle("on", enabled);
-    soundBtn.textContent = `[♫ audio: ${enabled ? "on" : "off"}]`;
+    soundBtn.textContent = `Audio ${enabled ? "on" : "off"}`;
     if (enabled && !audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch { audio = null; } }
     if (enabled && audio && audio.state === "suspended") audio.resume();
   });
@@ -333,5 +367,8 @@ export function initHud() {
   }
 
   refreshLevel();
-  return { setLegend, setMode, onPacket, setLoad, renderGauge, showInspector, hideInspector, addThreatAlert };
+  // record() counts a packet for the throughput numbers (called for every
+  // packet, at intake); feed() puts it in the wire list (called on drain, for
+  // the packets that actually get drawn)
+  return { setMode, record, feed, setLoad, tick, showInspector, hideInspector, addThreatAlert };
 }

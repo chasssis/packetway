@@ -16,6 +16,7 @@ Vehicle mapping:
     HTTP/HTTPS                   -> coupe     (outrun coupe; sleek, common)
     other TCP with payload       -> convoy    (van convoy, tight formation)
     UDP                          -> bike      (motorcycle weaving lanes)
+    anything else (GRE, ESP, ...) -> other    (the frontend's "Other" lane)
 """
 from __future__ import annotations
 
@@ -100,7 +101,20 @@ class Classifier:
                 return "taxi"
             return "bike"
 
-        return "bike"
+        # GRE, ESP, IGMP, IPv6 neighbour discovery, ... — not UDP, so don't
+        # dress it up as UDP; the frontend keeps a lane for exactly this
+        return "other"
+
+    def enrich(self, base: dict) -> dict:
+        """Classify a parsed packet and stamp the fields the frontend reads.
+        The one place live capture and PCAP replay share, so the two paths
+        can't drift apart."""
+        vehicle = self.classify(base)
+        if vehicle == "taxi":
+            base["type"] = "DNS"
+        base["vehicle"] = vehicle
+        base["latency_ms"] = self.latency_proxy(base)
+        return base
 
     def latency_proxy(self, base: dict) -> float:
         """A visual stand-in for latency derived from how many hops the TTL implies."""

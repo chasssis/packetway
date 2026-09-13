@@ -7,9 +7,15 @@ to the asyncio queue the websocket broadcaster drains.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 import threading
+
+
+def have_scapy() -> bool:
+    """True when scapy is importable (needed for live capture and PCAP replay)."""
+    return importlib.util.find_spec("scapy") is not None
 
 
 def _is_admin() -> bool:
@@ -44,7 +50,8 @@ def capability() -> tuple[bool, str]:
 def _parse(pkt) -> dict | None:
     from scapy.layers.l2 import ARP
     from scapy.layers.inet import IP, TCP, UDP, ICMP
-    from scapy.layers.inet6 import IPv6, ICMPv6EchoRequest, ICMPv6EchoReply
+    from scapy.layers.inet6 import (IPv6, IPv6ExtHdrFragment,
+                                    ICMPv6EchoRequest, ICMPv6EchoReply)
 
     base = {
         "size": len(pkt),
@@ -71,6 +78,7 @@ def _parse(pkt) -> dict | None:
     elif IPv6 in pkt:
         ip = pkt[IPv6]
         base["src_ip"], base["dst_ip"], base["ttl"] = ip.src, ip.dst, int(ip.hlim)
+        base["fragmented"] = IPv6ExtHdrFragment in pkt
     else:
         return None
 
@@ -79,7 +87,7 @@ def _parse(pkt) -> dict | None:
         base.update(protocol="TCP", type="TCP",
                     sport=int(t.sport), dport=int(t.dport),
                     flags=str(t.flags), seq=int(t.seq),
-                    payload_len=len(bytes(t.payload)))
+                    payload_len=len(t.payload))
         if t.dport in (80, 8080) or t.sport in (80, 8080):
             base["type"] = "HTTP"
         elif t.dport in (443, 8443) or t.sport in (443, 8443):
@@ -90,7 +98,7 @@ def _parse(pkt) -> dict | None:
     if UDP in pkt:
         u = pkt[UDP]
         base.update(protocol="UDP", sport=int(u.sport), dport=int(u.dport),
-                    payload_len=len(bytes(u.payload)))
+                    payload_len=len(u.payload))
         base["type"] = "DNS" if 53 in (u.sport, u.dport) else "UDP"
         base["info"] = f"{base['src_ip']}:{u.sport} -> {base['dst_ip']}:{u.dport}"
         return base
@@ -105,13 +113,66 @@ def _parse(pkt) -> dict | None:
     return base
 
 
+_IFACES_TTL_S = 30.0
+_ifaces_cache: dict = {"t": 0.0, "v": []}
+
+
 def interfaces() -> list[str]:
-    """List capture interfaces (for the UI / PW_IFACE hints). Empty on failure."""
+    """List capture interfaces (for the UI / PW_IFACE hints). Empty on failure.
+    Cached: /api/state is polled and the scapy lookup isn't free."""
+    import time
+    now = time.monotonic()
+    if now - _ifaces_cache["t"] < _IFACES_TTL_S:
+        return _ifaces_cache["v"]
     try:
         from scapy.all import get_if_list
-        return list(get_if_list())
+        v = list(get_if_list())
     except Exception:
-        return []
+        v = []
+    _ifaces_cache.update(t=now, v=v)
+    return v
+
+
+def make_handler(loop, queue, classifier, finalize, gate=None, parse=None):
+    """Build the per-packet callback ``start()`` hands to scapy.
+
+    The callback must never raise: scapy treats an exception from the
+    callback as a dead capture socket, closes it, and ``sniff()`` returns —
+    which would flip the whole server into simulated traffic because one
+    odd packet didn't dissect. Anything that goes wrong is logged (rate
+    limited) and the packet is skipped.
+    """
+    parse = parse or _parse
+    errors = 0
+
+    def enqueue(msg):
+        # non-blocking: on a flooded wire, drop rather than pile up futures
+        try:
+            queue.put_nowait(msg)
+        except Exception:
+            pass
+
+    def on_pkt(pkt):
+        nonlocal errors
+        if gate is not None and not gate():
+            return
+        try:
+            base = parse(pkt)
+            if not base:
+                return
+            msg = finalize(classifier.enrich(base))
+        except Exception as exc:
+            errors += 1
+            if errors <= 5 or errors % 1000 == 0:
+                print(f"[capture] skipped a packet ({exc.__class__.__name__}: {exc})",
+                      file=sys.stderr)
+            return
+        try:
+            loop.call_soon_threadsafe(enqueue, msg)
+        except RuntimeError:
+            pass  # loop shut down
+
+    return on_pkt
 
 
 def start(loop, queue, classifier, finalize, iface=None, on_fail=None,
@@ -126,29 +187,7 @@ def start(loop, queue, classifier, finalize, iface=None, on_fail=None,
     """
     from scapy.all import sniff
 
-    def enqueue(msg):
-        # non-blocking: on a flooded wire, drop rather than pile up futures
-        try:
-            queue.put_nowait(msg)
-        except Exception:
-            pass
-
-    def on_pkt(pkt):
-        if gate is not None and not gate():
-            return
-        base = _parse(pkt)
-        if not base:
-            return
-        vehicle = classifier.classify(base)
-        if vehicle == "taxi":
-            base["type"] = "DNS"
-        base["vehicle"] = vehicle
-        base["latency_ms"] = classifier.latency_proxy(base)
-        msg = finalize(base)
-        try:
-            loop.call_soon_threadsafe(enqueue, msg)
-        except RuntimeError:
-            pass  # loop shut down
+    on_pkt = make_handler(loop, queue, classifier, finalize, gate=gate)
 
     def run():
         try:

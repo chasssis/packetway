@@ -82,7 +82,8 @@ export function explainLocal(alert) {
       break;
     }
     case "exfil": {
-      S("What happened", `A large outbound transfer of ~${m.mb} MB left the network to ${m.dst}${m.port ? `:${m.port}` : ""} from ${m.src}.`);
+      // live capture only knows the flow passed 1 MB; the simulator fakes a size
+      S("What happened", `A large outbound transfer of ${m.mb ? `~${m.mb} MB` : "over 1 MB"} left the network to ${m.dst}${m.port ? `:${m.port}` : ""} from ${m.src}.`);
       S("Why it's flagged", "Big internal→external transfers to an unfamiliar host can indicate data exfiltration — the goal of most breaches. The size and outbound direction are the tell.");
       S("Risk", "Loss of sensitive data (credentials, PII, source code, customer data), with regulatory and reputational fallout.");
       S("Associated attacks", "Post-compromise data theft, double-extortion ransomware staging, and C2-driven exfil over HTTPS/DNS/cloud storage.");
